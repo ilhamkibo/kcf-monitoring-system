@@ -1,3 +1,5 @@
+using KcfMonitoringSystem.Domain.Entities;
+
 namespace KcfMonitoringSystem.Application.Dtos;
 
 public record MaintenanceDto(
@@ -24,4 +26,19 @@ public record MaintenanceDetailDto(
     string? Reason,
     DateTime CreatedAt,
     DateTime UpdatedAt
-);
+)
+{
+    internal static List<MaintenanceDetailDto> FromMaintenances(IEnumerable<Maintenance> maintenances) =>
+        maintenances
+            .OrderBy(m => m.CreatedAt)
+            .ThenBy(m => m.Id)
+            .Select(m => new MaintenanceDetailDto(
+                m.Id,
+                m.MaintenanceOperatorId,
+                m.MaintenanceOperator?.Name,
+                m.Reason,
+                m.CreatedAt,
+                m.UpdatedAt
+            ))
+            .ToList();
+}

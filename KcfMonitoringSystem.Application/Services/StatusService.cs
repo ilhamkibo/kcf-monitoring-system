@@ -173,7 +173,12 @@ public class StatusService : IStatusService
                                 GetTimelineMessage(status),
                                 status.Qty,
                                 period.Duration
-                            );
+                            )
+                            {
+                                MaintenanceDetails = status.Code == MaintenanceStatusCodes.UnderMaintenance
+                                    ? MaintenanceDetailDto.FromMaintenances(status.Maintenances)
+                                    : []
+                            };
                         }).ToList();
 
                         return new ProductionTimelineDto(

@@ -38,18 +38,7 @@ public class MaintenanceService : IMaintenanceService
             x.UpdatedAt,
             x.Duration,
             x.Qty,
-            x.Maintenances
-                .OrderBy(m => m.CreatedAt)
-                .ThenBy(m => m.Id)
-                .Select(m => new MaintenanceDetailDto(
-                    m.Id,
-                    m.MaintenanceOperatorId,
-                    m.MaintenanceOperator?.Name,
-                    m.Reason,
-                    m.CreatedAt,
-                    m.UpdatedAt
-                ))
-                .ToList()
+            MaintenanceDetailDto.FromMaintenances(x.Maintenances)
         )).ToList();
 
         PaginationMetadata? pagination = null;

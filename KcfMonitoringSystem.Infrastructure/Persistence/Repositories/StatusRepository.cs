@@ -67,6 +67,7 @@ public class StatusRepository : IStatusRepository
                 .ThenInclude(p => p.Product)
             .Include(x => x.AlarmHistories)
             .Include(x => x.Maintenances)
+                .ThenInclude(m => m.MaintenanceOperator)
             .AsSplitQuery()
             .AsNoTracking()
             .AsQueryable();
@@ -156,6 +157,7 @@ public class StatusRepository : IStatusRepository
                 .ThenInclude(p => p.Product)
             .Include(x => x.AlarmHistories)
             .Include(x => x.Maintenances)
+                .ThenInclude(m => m.MaintenanceOperator)
             .AsSplitQuery()
             .AsNoTracking()
             .AsQueryable();

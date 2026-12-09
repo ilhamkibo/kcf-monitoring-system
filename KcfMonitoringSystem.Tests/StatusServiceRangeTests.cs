@@ -66,9 +66,12 @@ public class StatusServiceRangeTests
     }
 
     [Theory]
-    [InlineData(MaintenanceStatusCodes.UnderMaintenance)]
-    [InlineData(MaintenanceStatusCodes.PreventiveMaintenance)]
-    public async Task GetTimelineAsync_UsesLatestMaintenanceReasonAsMessage(int statusCode)
+    [InlineData(MaintenanceStatusCodes.UnderMaintenance, true, "Latest reason", true)]
+    [InlineData(MaintenanceStatusCodes.UnderMaintenance, false, "", false)]
+    [InlineData(MaintenanceStatusCodes.PreventiveMaintenance, true, "Latest reason", false)]
+    [InlineData(3, true, "", false)]
+    public async Task TimelineMethods_ReturnMaintenanceDetailsOnlyForUnderMaintenance(
+        int statusCode, bool hasMaintenance, string expectedMessage, bool expectDetails)
     {
         var status = CreateStatus(
             new DateTime(2026, 11, 1, 10, 0, 0),
@@ -76,22 +79,64 @@ public class StatusServiceRangeTests
             new DateTime(2026, 11, 1, 10, 0, 0),
             new DateTime(2026, 11, 1, 11, 0, 0));
         status.Code = statusCode;
-        status.Maintenances =
-        [
-            new Maintenance { Id = 1, Status = status, StatusId = status.Id, Reason = "Old reason" },
-            new Maintenance { Id = 2, Status = status, StatusId = status.Id, Reason = "Latest reason" }
-        ];
+        if (hasMaintenance)
+        {
+            status.Maintenances =
+            [
+                new Maintenance { Id = 2, StatusId = status.Id, Reason = "Latest reason" },
+                new Maintenance
+                {
+                    Id = 1,
+                    StatusId = status.Id,
+                    MaintenanceOperatorId = status.Production.UserId,
+                    MaintenanceOperator = status.Production.User,
+                    Reason = "Old reason"
+                }
+            ];
+        }
 
         var repository = new Mock<IStatusRepository>();
         repository
             .Setup(x => x.GetTimelineStatusesAsync(It.IsAny<StatusFilter>()))
             .ReturnsAsync([status]);
+        repository
+            .Setup(x => x.GetLatestProductStatusesAsync(It.IsAny<StatusFilter>()))
+            .ReturnsAsync([status]);
         var service = new StatusService(repository.Object);
 
-        var response = await service.GetTimelineAsync(new StatusFilter());
+        var responses = new[]
+        {
+            await service.GetTimelineAsync(new StatusFilter()),
+            await service.GetLatestProductTimelineAsync(new StatusFilter())
+        };
 
-        var timeline = Assert.Single(Assert.Single(Assert.Single(response.Data).Production).Timeline);
-        Assert.Equal("Latest reason", timeline.Message);
+        foreach (var response in responses)
+        {
+            var timeline = Assert.Single(Assert.Single(Assert.Single(response.Data).Production).Timeline);
+            Assert.Equal(expectedMessage, timeline.Message);
+
+            if (expectDetails)
+            {
+                Assert.Collection(timeline.MaintenanceDetails,
+                    detail =>
+                    {
+                        Assert.Equal(1, detail.Id);
+                        Assert.Equal(status.Production.UserId, detail.MaintenanceOperatorId);
+                        Assert.Equal(status.Production.User.Name, detail.MaintenanceOperatorName);
+                        Assert.Equal("Old reason", detail.Reason);
+                    },
+                    detail =>
+                    {
+                        Assert.Equal(2, detail.Id);
+                        Assert.Null(detail.MaintenanceOperatorName);
+                        Assert.Equal("Latest reason", detail.Reason);
+                    });
+            }
+            else
+            {
+                Assert.Empty(timeline.MaintenanceDetails);
+            }
+        }
     }
 
     private static Status CreateStatus(

@@ -39,7 +39,10 @@ public record SimpleTimelineDto(
     string? Message = null,
     long Counter = 0,
     double Duration = 0
-);
+)
+{
+    public IReadOnlyList<MaintenanceDetailDto> MaintenanceDetails { get; init; } = [];
+}
 
 public record ActivityDto(
     DateTime Date,
