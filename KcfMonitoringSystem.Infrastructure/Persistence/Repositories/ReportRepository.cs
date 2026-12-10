@@ -28,12 +28,14 @@ public class ReportRepository : IReportRepository
         var endDate = new DateTime(year + 1, 1, 1, 0, 0, 0, DateTimeKind.Unspecified);
 
         var query = _db.Productions
+            .AsNoTracking()
             .Include(p => p.Machine)
             .Include(p => p.Product)
             .Include(p => p.User)
             .Include(p => p.Statuses)
-            .Where(p => p.CreatedAt >= startDate && p.CreatedAt < endDate && (p.User == null || p.User.Name.ToLower() != "testing"));
-        // .Where(p => p.CreatedAt >= startDate && p.CreatedAt < endDate);
+            .Where(p => (p.CreatedAt >= startDate && p.CreatedAt < endDate ||
+                         p.Statuses.Any(s => s.CreatedAt >= startDate && s.CreatedAt < endDate)) &&
+                        (p.User == null || p.User.Name.ToLower() != "testing"));
 
         if (machineId.HasValue)
         {
@@ -43,6 +45,7 @@ public class ReportRepository : IReportRepository
         return await query
             .OrderBy(p => p.MachineId)
             .ThenBy(p => p.CreatedAt)
+            .ThenBy(p => p.Id)
             .ToListAsync();
     }
 }

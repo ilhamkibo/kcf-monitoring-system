@@ -1,7 +1,18 @@
+using System.Net.Http.Json;
+using KcfMonitoringSystem.Application.Common;
+using KcfMonitoringSystem.Application.Dtos;
 using KcfMonitoringSystem.Application.Filters;
 using KcfMonitoringSystem.Application.Interfaces.Repositories;
+using KcfMonitoringSystem.Application.Interfaces.Services;
 using KcfMonitoringSystem.Application.Services;
 using KcfMonitoringSystem.Domain.Entities;
+using KcfMonitoringSystem.Infrastructure.Persistence;
+using KcfMonitoringSystem.Infrastructure.Persistence.Repositories;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Moq;
 
 namespace KcfMonitoringSystem.Tests;
@@ -24,6 +35,146 @@ public class ReportServiceTests
         var record = Assert.Single(response.Data);
         Assert.Equal(55, record.Times.Dandori);
         Assert.Equal(40, record.Times.Running);
+    }
+
+    [Fact]
+    public async Task ProductionRecordsEndpoint_ReportsCrossingStatusInItsStartMonth()
+    {
+        var midnight = new DateTime(2026, 12, 1);
+        var production = CreateProduction();
+        production.CreatedAt = midnight.AddHours(-2);
+        production.UpdatedAt = midnight.AddHours(6);
+        production.Quantity = 19_387;
+        production.ActualQty = -37_778;
+        var crossing = CreateStatus(1, 1, midnight.AddSeconds(-12), 9, production);
+        crossing.Qty = 61_192;
+        production.Statuses =
+        [
+            crossing,
+            CreateStatus(2, 4, midnight.AddMinutes(9), 2, production),
+            CreateStatus(3, 1, midnight.AddMinutes(11), 27, production)
+        ];
+
+        var nextProduction = CreateProduction();
+        nextProduction.Id = 2;
+        nextProduction.CreatedAt = midnight.AddHours(6);
+        nextProduction.UpdatedAt = midnight.AddHours(14);
+        nextProduction.Quantity = 62_432;
+        var repository = CreateRepository(production);
+        repository.Setup(x => x.GetProductionRecordsDataAsync(2026, null))
+            .ReturnsAsync([production, nextProduction]);
+        var service = new ReportService(repository.Object);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Services.AddSingleton<IReportService>(service);
+        await using var app = builder.Build();
+        app.MapReportEndpoints();
+        await app.StartAsync();
+        using var client = app.GetTestClient();
+
+        var records = await client.GetFromJsonAsync<ApiPagedResponse<List<ProductionRecordDto>>>(
+            "/api/reports/production-records?year=2026&paginate=false");
+
+        Assert.NotNull(records);
+        Assert.Collection(records.Data, november =>
+        {
+            Assert.Equal("2026-11-30", november.Date);
+            Assert.Equal(9, november.Times.Running);
+            Assert.Equal(61_192, november.ProductQuantity);
+        }, december =>
+        {
+            Assert.Equal("2026-12-01", december.Date);
+            Assert.Equal(2, december.Times.Dandori);
+            Assert.Equal(27, december.Times.Running);
+            Assert.Equal(62_432, december.ProductQuantity);
+        });
+
+        var summary = await service.GetDandoriSummaryAsync(2026);
+        var operatorSummary = Assert.Single(summary.Data.Operators);
+        Assert.Null(operatorSummary.Months.Nov);
+        Assert.Equal(2, operatorSummary.Months.Dec);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetProductionRecordsAsync_KeepsDifferentProductsSeparateAtMonthBoundary(bool hasContinuation)
+    {
+        var midnight = new DateTime(2026, 12, 1);
+        var previous = CreateProduction();
+        previous.CreatedAt = midnight.AddHours(-2);
+        previous.UpdatedAt = midnight.AddSeconds(30);
+        previous.Quantity = 30_000;
+        var crossing = CreateStatus(1, 1, midnight.AddMinutes(-2), 2, previous);
+        crossing.UpdatedAt = hasContinuation ? midnight.AddSeconds(5) : previous.UpdatedAt;
+        crossing.Duration = (int)(crossing.UpdatedAt.Value - crossing.CreatedAt).TotalSeconds;
+        crossing.Qty = 30_000;
+        previous.Statuses = [crossing];
+        if (hasContinuation)
+        {
+            previous.Statuses.Add(new Status
+            {
+                Id = 2,
+                Code = 4,
+                CreatedAt = midnight.AddSeconds(6),
+                UpdatedAt = previous.UpdatedAt,
+                Duration = 24,
+                Qty = 30_000
+            });
+        }
+
+        var next = CreateProduction();
+        next.Id = 2;
+        next.Product!.Id = 2;
+        next.ProductId = 2;
+        next.CreatedAt = midnight.AddSeconds(31);
+        next.UpdatedAt = midnight.AddHours(8);
+        next.Statuses = [CreateStatus(3, 1, next.CreatedAt, 8, next)];
+        var repository = CreateRepository(previous);
+        repository.Setup(x => x.GetProductionRecordsDataAsync(2026, null))
+            .ReturnsAsync([previous, next]);
+        var service = new ReportService(repository.Object);
+
+        var response = await service.GetProductionRecordsAsync(new ProductionRecordFilter { Year = 2026 });
+
+        var expected = hasContinuation
+            ? new[] { ("2026-11-30", 1), ("2026-12-01", 1), ("2026-12-01", 2) }
+            : new[] { ("2026-11-30", 1), ("2026-12-01", 2) };
+        Assert.Equal(expected, response.Data.Select(record => (record.Date, record.Item.Id)));
+        Assert.Equal(30_000, response.Data[0].ProductQuantity);
+    }
+
+    [Fact]
+    public async Task GetProductionRecordsAsync_UsesStatusStartYearForCarryover()
+    {
+        var midnight = new DateTime(2027, 1, 1);
+        var production = CreateProduction();
+        production.CreatedAt = midnight.AddHours(-2);
+        production.UpdatedAt = midnight.AddHours(6);
+        production.Statuses =
+        [
+            CreateStatus(1, 1, midnight.AddMinutes(-1), 9, production),
+            CreateStatus(2, 1, midnight.AddMinutes(9), 5, production)
+        ];
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        await using var db = new AppDbContext(options);
+        db.Productions.Add(production);
+        await db.SaveChangesAsync();
+        var service = new ReportService(new ReportRepository(db));
+
+        var response = await service.GetProductionRecordsAsync(new ProductionRecordFilter { Year = 2027 });
+
+        var record = Assert.Single(response.Data);
+        Assert.Equal("2027-01-01", record.Date);
+        Assert.Equal(5, record.Times.Running);
+
+        var previousYear = await service.GetProductionRecordsAsync(new ProductionRecordFilter { Year = 2026 });
+        var previousRecord = Assert.Single(previousYear.Data);
+        Assert.Equal("2026-12-31", previousRecord.Date);
+        Assert.Equal(9, previousRecord.Times.Running);
     }
 
     [Fact]

@@ -33,7 +33,7 @@ public class ReportService : IReportService
         }
         operators = operators.OrderBy(o => o.Id).ToList();
 
-        var groups = GroupContiguousProductions(productions);
+        var groups = GetMonthlyProductionGroups(productions, targetYear);
 
         // Map operatorId -> month (1..12) -> list of dandori seconds per occurrence
         var opMonthDandori = new Dictionary<int, Dictionary<int, List<double>>>();
@@ -48,15 +48,14 @@ public class ReportService : IReportService
 
         foreach (var group in groups)
         {
-            var statusDurations = CalculateStatusDurations(group.SelectMany(p => p.Statuses));
+            var statusDurations = CalculateStatusDurations(group.SelectMany(slice => slice.Statuses));
             double dandoriSecs = statusDurations.DandoriSeconds;
             if (dandoriSecs <= 0) continue;
 
-            int month = group[0].CreatedAt.Month;
-            if (month < 1 || month > 12) continue;
+            int month = group[0].StartAt.Month;
 
             var groupOperators = group
-                .Select(p => p.User)
+                .Select(slice => slice.Production.User)
                 .Where(u => u != null)
                 .GroupBy(u => u.Id)
                 .Select(g => g.Key);
@@ -183,11 +182,12 @@ public class ReportService : IReportService
             return ApiPagedResponse<List<ProductionRecordDto>>.Ok(result, "Success", emptyPagination);
         }
 
-        var groups = GroupContiguousProductions(productions);
+        var groups = GetMonthlyProductionGroups(productions, targetYear);
         foreach (var currentGroup in groups)
         {
-            var first = currentGroup[0];
-            var dateStr = first.CreatedAt.ToString("yyyy-MM-dd");
+            var firstSlice = currentGroup[0];
+            var first = firstSlice.Production;
+            var dateStr = firstSlice.StartAt.ToString("yyyy-MM-dd");
             var machineDto = new ProductionRecordMachineDto(first.Machine.Id, first.Machine.Name);
 
             var itemNo = first.Product?.PartNo ?? first.Product?.ProductNo ?? "";
@@ -199,13 +199,13 @@ public class ReportService : IReportService
             var speedDto = new ProductionRecordSpeedDto(rpm, rpm * 60);
 
             var operators = currentGroup
-                .Select(p => p.User)
+                .Select(slice => slice.Production.User)
                 .Where(u => u != null)
                 .GroupBy(u => u.Id)
                 .Select(g => new ProductionRecordOperatorDto(g.Key, g.First().Name))
                 .ToList();
 
-            var allStatuses = currentGroup.SelectMany(p => p.Statuses).ToList();
+            var allStatuses = currentGroup.SelectMany(slice => slice.Statuses);
             var statusDurations = CalculateStatusDurations(allStatuses);
             double dandoriSecs = statusDurations.DandoriSeconds;
             double runningSecs = statusDurations.RunningSeconds;
@@ -215,9 +215,7 @@ public class ReportService : IReportService
 
             var timesDto = new ProductionRecordTimesDto(dandoriMinutes, runningMinutes);
 
-            // long productQuantity = currentGroup.Sum(p => (long)(p.ActualQty > 0 ? p.ActualQty : p.Quantity));
-            // long productQuantity = currentGroup.Sum(p => (long)p.ActualQty);
-            long productQuantity = currentGroup.Last().Quantity;
+            long productQuantity = currentGroup[^1].Quantity;
 
             double operatingRate = 0;
             if (runningMinutes > 0 && rpm > 0)
@@ -260,6 +258,53 @@ public class ReportService : IReportService
 
         return ApiPagedResponse<List<ProductionRecordDto>>.Ok(pagedResult, "Success", pagination);
     }
+
+    private static IEnumerable<ProductionMonthSlice[]> GetMonthlyProductionGroups(
+        List<Production> productions, int year)
+    {
+        foreach (var group in GroupContiguousProductions(productions))
+        {
+            var slicesByMonth = group
+                .SelectMany(GetProductionMonthSlices)
+                .Where(slice => slice.StartAt.Year == year)
+                .GroupBy(slice => slice.StartAt.Month)
+                .OrderBy(month => month.Key);
+
+            foreach (var month in slicesByMonth)
+            {
+                yield return month.OrderBy(slice => slice.StartAt)
+                    .ThenBy(slice => slice.Production.Id)
+                    .ToArray();
+            }
+        }
+    }
+
+    private static IEnumerable<ProductionMonthSlice> GetProductionMonthSlices(Production production)
+    {
+        if (production.Statuses.Count == 0)
+        {
+            yield return new ProductionMonthSlice(production, production.CreatedAt, production.Quantity, []);
+            yield break;
+        }
+
+        var createdMonth = (production.CreatedAt.Year, production.CreatedAt.Month);
+        var updatedMonth = (production.UpdatedAt.Year, production.UpdatedAt.Month);
+        var statusesByMonth = production.Statuses
+            .OrderBy(status => status.CreatedAt)
+            .ThenBy(status => status.Id)
+            .GroupBy(status => (status.CreatedAt.Year, status.CreatedAt.Month));
+
+        foreach (var month in statusesByMonth)
+        {
+            var statuses = month.ToArray();
+            var startAt = month.Key == createdMonth ? production.CreatedAt : statuses[0].CreatedAt;
+            var quantity = month.Key == updatedMonth ? production.Quantity : statuses[^1].Qty;
+            yield return new ProductionMonthSlice(production, startAt, quantity, statuses);
+        }
+    }
+
+    private sealed record ProductionMonthSlice(
+        Production Production, DateTime StartAt, long Quantity, Status[] Statuses);
 
     private static List<List<Production>> GroupContiguousProductions(List<Production> productions)
     {
