@@ -195,7 +195,7 @@ public class ReportService : IReportService
             var itemId = first.Product?.Id ?? 0;
             var itemDto = new ProductionRecordItemDto(itemId, itemNo, itemName);
 
-            int rpm = first.Product?.Rpm ?? 0;
+            int rpm = first.Rpm;
             var speedDto = new ProductionRecordSpeedDto(rpm, rpm * 60);
 
             var operators = currentGroup

@@ -4,6 +4,7 @@ using System.Text.Json;
 using KcfMonitoringSystem.Infrastructure.Persistence;
 using KcfMonitoringSystem.Worker.Configuration;
 using KcfMonitoringSystem.Worker.Models;
+using KcfMonitoringSystem.Worker.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using MQTTnet;
@@ -146,17 +147,14 @@ public class MqttWorker : BackgroundService
         var topic = args.ApplicationMessage.Topic;
         var rawPayload = Encoding.UTF8.GetString(args.ApplicationMessage.Payload);
 
-        // Sanitize payload: strip out invalid control characters (except tab, lf, cr)
-        var cleanPayloadBuilder = new StringBuilder(rawPayload.Length);
-        foreach (var c in rawPayload)
+        var payload = MqttJsonPayloadSanitizer.Sanitize(rawPayload);
+
+        if (!string.Equals(payload, rawPayload, StringComparison.Ordinal))
         {
-            if (char.IsControl(c) && c != '\t' && c != '\n' && c != '\r')
-            {
-                continue;
-            }
-            cleanPayloadBuilder.Append(c);
+            _logger.LogWarning(
+                "Invalid control characters in MQTT payload on [{Topic}] were sanitized before deserialization.",
+                topic);
         }
-        var payload = cleanPayloadBuilder.ToString();
 
         _logger.LogDebug("Message received on [{Topic}]: {Payload}", topic, payload);
 
@@ -283,10 +281,10 @@ public class MqttWorker : BackgroundService
         var productName = message.Machine.Work?.Trim() ?? string.Empty;
 
         int userId = await GetUserIdAsync(db, operatorName);
-        int productId = await GetProductIdAsync(db, productName);
+        var product = await GetProductAsync(db, productName);
 
         // Process production first to get the productionId for status linking
-        var (productionChanged, latestProduction) = await ProcessProductionAsync(db, machineId.Value, userId, productId, message.Machine.Qty, timestamp);
+        var (productionChanged, latestProduction) = await ProcessProductionAsync(db, machineId.Value, userId, product, message.Machine.Qty, timestamp);
 
         // Always save production first so it has an Id for the status FK
         await db.SaveChangesAsync();
@@ -429,7 +427,7 @@ public class MqttWorker : BackgroundService
         return user?.Id;
     }
 
-    private async Task<int> GetProductIdAsync(AppDbContext db, string productName)
+    private async Task<Product> GetProductAsync(AppDbContext db, string productName)
     {
         if (string.IsNullOrWhiteSpace(productName))
         {
@@ -443,7 +441,7 @@ public class MqttWorker : BackgroundService
 
         if (product != null)
         {
-            return product.Id;
+            return product;
         }
 
         // If the specified product wasn't found, try to look up the default "testing" product
@@ -455,7 +453,7 @@ public class MqttWorker : BackgroundService
                 p.PartNo.ToLower() == "testing");
             if (testingProduct != null)
             {
-                return testingProduct.Id;
+                return testingProduct;
             }
         }
 
@@ -470,7 +468,7 @@ public class MqttWorker : BackgroundService
         };
         db.Products.Add(newTestingProduct);
         await db.SaveChangesAsync(); // save immediately to get Id
-        return newTestingProduct.Id;
+        return newTestingProduct;
     }
 
     private async Task<(bool Changed, Status Status)> ProcessStatusAsync(
@@ -600,43 +598,46 @@ public class MqttWorker : BackgroundService
         return candidateStatuses.First().Id;
     }
 
-    private async Task<(bool Changed, Production)> ProcessProductionAsync(AppDbContext db, int machineId, int userId, int productId, long qty, DateTime timestamp)
+    private async Task<(bool Changed, Production)> ProcessProductionAsync(AppDbContext db, int machineId, int userId, Product product, long qty, DateTime timestamp)
     {
         var lastProduction = await db.Productions
             .Where(p => p.MachineId == machineId)
             .OrderByDescending(p => p.Id)
             .FirstOrDefaultAsync();
 
-        if (lastProduction != null && lastProduction.UserId == userId && lastProduction.ProductId == productId)
+        var previousSameProduct = lastProduction?.ProductId == product.Id ? lastProduction : null;
+
+        if (previousSameProduct != null && previousSameProduct.UserId == userId)
         {
             // Same operator & product — update raw counter
-            lastProduction.Quantity = qty;
+            previousSameProduct.Quantity = qty;
 
             // Calculate ActualQty: find the production before this one
             var prevProduction = await db.Productions
-                .Where(p => p.MachineId == machineId && p.Id < lastProduction.Id)
+                .Where(p => p.MachineId == machineId && p.Id < previousSameProduct.Id)
                 .OrderByDescending(p => p.Id)
                 .FirstOrDefaultAsync();
 
-            lastProduction.ActualQty = (prevProduction != null && prevProduction.ProductId == lastProduction.ProductId)
+            previousSameProduct.ActualQty = (prevProduction != null && prevProduction.ProductId == product.Id)
                 ? qty - prevProduction.Quantity
                 : qty;
 
-            lastProduction.UpdatedAt = timestamp;
-            db.Productions.Update(lastProduction);
-            return (false, lastProduction); // Production didn't change
+            previousSameProduct.UpdatedAt = timestamp;
+            db.Productions.Update(previousSameProduct);
+            return (false, previousSameProduct); // Production didn't change
         }
 
         // Calculate ActualQty for new production
-        long actualQty = (lastProduction != null && lastProduction.ProductId == productId)
-            ? qty - lastProduction.Quantity   // same product: counter not reset, delta from previous
+        long actualQty = previousSameProduct != null
+            ? qty - previousSameProduct.Quantity   // same product: counter not reset, delta from previous
             : qty;                            // different product: counter reset, raw qty = actual
 
         var newProduction = new Production
         {
             MachineId = machineId,
             UserId = userId,
-            ProductId = productId,
+            ProductId = product.Id,
+            Rpm = previousSameProduct?.Rpm ?? product.Rpm ?? 0,
             Quantity = qty,
             ActualQty = actualQty,
             CreatedAt = timestamp,

@@ -41,16 +41,17 @@ public static class ProductionSeeder
         foreach (var user in operators)
         {
             // pilih random product
-            var productId = products.Count > 0
-                ? products[Random.Shared.Next(products.Count)].Id
-                : (int?)null;
+            var product = products.Count > 0
+                ? products[Random.Shared.Next(products.Count)]
+                : null;
 
             var qty = Random.Shared.Next(100, 500);
             productions.Add(new Production
             {
                 UserId = user.Id,
                 MachineId = user.MachineId!.Value,
-                ProductId = productId,
+                ProductId = product?.Id,
+                Rpm = product?.Rpm ?? 0,
                 Quantity = qty,
                 ActualQty = qty,
                 CreatedAt = now,

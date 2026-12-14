@@ -6,6 +6,7 @@ public class Production
     public int MachineId { get; set; }
     public int UserId { get; set; }
     public int? ProductId { get; set; }
+    public int Rpm { get; set; }
     public long Quantity { get; set; }
     public long ActualQty { get; set; }
     public DateTime CreatedAt { get; set; }

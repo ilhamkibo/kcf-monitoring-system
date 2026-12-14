@@ -46,6 +46,8 @@ public class ReportServiceTests
         production.UpdatedAt = midnight.AddHours(6);
         production.Quantity = 19_387;
         production.ActualQty = -37_778;
+        production.Rpm = 100;
+        production.Product!.Rpm = 120;
         var crossing = CreateStatus(1, 1, midnight.AddSeconds(-12), 9, production);
         crossing.Qty = 61_192;
         production.Statuses =
@@ -60,6 +62,7 @@ public class ReportServiceTests
         nextProduction.CreatedAt = midnight.AddHours(6);
         nextProduction.UpdatedAt = midnight.AddHours(14);
         nextProduction.Quantity = 62_432;
+        nextProduction.Rpm = 100;
         var repository = CreateRepository(production);
         repository.Setup(x => x.GetProductionRecordsDataAsync(2026, null))
             .ReturnsAsync([production, nextProduction]);
@@ -82,12 +85,17 @@ public class ReportServiceTests
             Assert.Equal("2026-11-30", november.Date);
             Assert.Equal(9, november.Times.Running);
             Assert.Equal(61_192, november.ProductQuantity);
+            Assert.Equal(100, november.Speed.Minute);
+            Assert.Equal(6_000, november.Speed.Hour);
+            Assert.Equal(67.9911, november.OperatingRate);
         }, december =>
         {
             Assert.Equal("2026-12-01", december.Date);
             Assert.Equal(2, december.Times.Dandori);
             Assert.Equal(27, december.Times.Running);
             Assert.Equal(62_432, december.ProductQuantity);
+            Assert.Equal(100, december.Speed.Minute);
+            Assert.Equal(23.1230, december.OperatingRate);
         });
 
         var summary = await service.GetDandoriSummaryAsync(2026);
@@ -267,6 +275,7 @@ public class ReportServiceTests
             User = user,
             ProductId = product.Id,
             Product = product,
+            Rpm = product.Rpm ?? 0,
             Quantity = 400,
             CreatedAt = new DateTime(2026, 1, 1, 10, 5, 0),
             UpdatedAt = new DateTime(2026, 1, 1, 23, 59, 0)
